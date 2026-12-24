@@ -1,18 +1,17 @@
 import * as THREE from 'three';
-import { TAMSUI_LANDMARKS } from '../config/mapBounds';
-import { NpcVehicle } from '../ai/trafficSystem';
 import { PoliceUnit } from '../ai/policeSystem';
+import { NpcVehicle } from '../ai/trafficSystem';
+import { TAMSUI_LANDMARKS } from '../config/mapBounds';
 import { RemotePeer } from '../net/multiplayer';
 import { TamsuiWorldData } from '../world/worldData';
 
-// GTA V-style real OSM road radar minimap
 export class GtaMinimap {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private world: TamsuiWorldData;
-  private zoomMeters = 420; // radar radius in real meters
+  private zoomMeters = 380;
 
-  public gpsTarget: { x: number; z: number; label: string } | null = null;
+  public gpsTarget: { x: number; z: number; label: string; isMission?: boolean } | null = null;
 
   constructor(canvas: HTMLCanvasElement, world: TamsuiWorldData) {
     this.canvas = canvas;
@@ -21,7 +20,7 @@ export class GtaMinimap {
   }
 
   public toggleZoom(): void {
-    this.zoomMeters = this.zoomMeters === 420 ? 950 : this.zoomMeters === 950 ? 240 : 420;
+    this.zoomMeters = this.zoomMeters === 380 ? 900 : this.zoomMeters === 900 ? 220 : 380;
   }
 
   public render(
@@ -41,15 +40,14 @@ export class GtaMinimap {
     const scale = (w * 0.5) / this.zoomMeters;
     const rotRad = (cameraHeadingDeg * Math.PI) / 180;
 
-    // Background (dark urban slate)
-    ctx.fillStyle = '#182026';
+    ctx.fillStyle = '#151c24';
     ctx.fillRect(0, 0, w, h);
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(-rotRad);
 
-    // 1. Real Tamsui River Estuary polygon!
+    // Tamsui River polygon
     if (this.world.riverPolyXZ.length > 2) {
       ctx.beginPath();
       for (let i = 0; i < this.world.riverPolyXZ.length; i++) {
@@ -59,24 +57,20 @@ export class GtaMinimap {
         else ctx.lineTo(rx, rz);
       }
       ctx.closePath();
-      ctx.fillStyle = '#123a56';
+      ctx.fillStyle = '#0f3652';
       ctx.fill();
       ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = 1.1;
       ctx.stroke();
     }
 
-    // 2. Real Tamsui OSM Streets (clipped to visible radar range)
+    // Real OSM roads
     const maxR = this.zoomMeters * 1.45;
     for (let i = 0; i < this.world.roads.length; i++) {
       const r = this.world.roads[i];
       const p = r.p;
-      if (Math.abs(p[0] - playerPos.x) > maxR && Math.abs(p[p.length - 2] - playerPos.x) > maxR) {
-        continue;
-      }
-      if (Math.abs(p[1] - playerPos.z) > maxR && Math.abs(p[p.length - 1] - playerPos.z) > maxR) {
-        continue;
-      }
+      if (Math.abs(p[0] - playerPos.x) > maxR && Math.abs(p[p.length - 2] - playerPos.x) > maxR) continue;
+      if (Math.abs(p[1] - playerPos.z) > maxR && Math.abs(p[p.length - 1] - playerPos.z) > maxR) continue;
       ctx.beginPath();
       for (let j = 0; j < p.length; j += 2) {
         const sx = (p[j] - playerPos.x) * scale;
@@ -84,20 +78,13 @@ export class GtaMinimap {
         if (j === 0) ctx.moveTo(sx, sz);
         else ctx.lineTo(sx, sz);
       }
-      if (r.t === 3) {
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 3.2;
-      } else if (r.t === 2) {
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 2.0;
-      } else {
-        ctx.strokeStyle = '#475569';
-        ctx.lineWidth = 1.1;
-      }
+      if (r.t === 3) { ctx.strokeStyle = '#fbbf24'; ctx.lineWidth = 3.0; }
+      else if (r.t === 2) { ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 2.0; }
+      else { ctx.strokeStyle = '#475569'; ctx.lineWidth = 1.0; }
       ctx.stroke();
     }
 
-    // 3. Landmark POI pins
+    // Landmarks
     for (const poi of TAMSUI_LANDMARKS) {
       const [px, pz] = this.world.latLngToXZ(poi.lat, poi.lng);
       const sx = (px - playerPos.x) * scale;
@@ -105,15 +92,16 @@ export class GtaMinimap {
       if (sx * sx + sz * sz > w * w) continue;
       ctx.fillStyle = '#22c55e';
       ctx.beginPath();
-      ctx.arc(sx, sz, 3.5, 0, Math.PI * 2);
+      ctx.arc(sx, sz, 3.2, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 4. GPS Waypoint line & pulsing purple pin
+    // GPS or Active Mission Beacon
     if (this.gpsTarget) {
       const gx = (this.gpsTarget.x - playerPos.x) * scale;
       const gz = (this.gpsTarget.z - playerPos.z) * scale;
-      ctx.strokeStyle = '#c084fc';
+      const col = this.gpsTarget.isMission ? '#facc15' : '#c084fc';
+      ctx.strokeStyle = col;
       ctx.lineWidth = 2.4;
       ctx.setLineDash([5, 4]);
       ctx.beginPath();
@@ -121,36 +109,38 @@ export class GtaMinimap {
       ctx.lineTo(gx, gz);
       ctx.stroke();
       ctx.setLineDash([]);
-      ctx.fillStyle = '#a855f7';
+      ctx.fillStyle = col;
       ctx.beginPath();
       ctx.arc(gx, gz, 5.5, 0, Math.PI * 2);
       ctx.fill();
     }
 
-    // 5. NPC traffic blips
+    // NPC vehicles
     ctx.fillStyle = 'rgba(226, 232, 240, 0.72)';
     for (const n of npcs) {
+      if (n.destroyed) continue;
       const sx = (n.position.x - playerPos.x) * scale;
       const sz = (n.position.z - playerPos.z) * scale;
       if (Math.abs(sx) > w * 0.7 || Math.abs(sz) > h * 0.7) continue;
       ctx.fillRect(sx - 1.5, sz - 1.5, 3, 3);
     }
 
-    // 6. Flashing Police blips!
+    // Flashing Police blips
     const flash = Math.floor(timeSec * 8) % 2 === 0;
     for (const u of police) {
+      if (u.destroyed) continue;
       const sx = (u.position.x - playerPos.x) * scale;
       const sz = (u.position.z - playerPos.z) * scale;
       ctx.fillStyle = flash ? '#ef4444' : '#3b82f6';
       ctx.beginPath();
-      ctx.arc(sx, sz, u.isHeli ? 5.5 : 4.2, 0, Math.PI * 2);
+      ctx.arc(sx, sz, 4.2, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#ffffff';
       ctx.lineWidth = 1.2;
       ctx.stroke();
     }
 
-    // 7. Online Multiplayer Friends (bright cyan diamonds!)
+    // Multiplayer friends
     for (const p of peers.values()) {
       const pos = p.onFoot ? p.footPos : p.pos;
       const sx = (pos.x - playerPos.x) * scale;
@@ -166,7 +156,7 @@ export class GtaMinimap {
 
     ctx.restore();
 
-    // 8. North Compass Badge on perimeter
+    // North Badge
     const northAng = -rotRad - Math.PI / 2;
     const nx = cx + Math.cos(northAng) * (w * 0.44);
     const ny = cy + Math.sin(northAng) * (h * 0.41);
@@ -180,7 +170,7 @@ export class GtaMinimap {
     ctx.textBaseline = 'middle';
     ctx.fillText('N', nx, ny + 0.5);
 
-    // 9. Player GTA directional triangle arrow
+    // Player directional triangle
     const relYaw = -playerYaw - rotRad;
     ctx.save();
     ctx.translate(cx, cy);

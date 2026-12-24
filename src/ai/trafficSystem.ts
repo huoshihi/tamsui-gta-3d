@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { TAMSUI_FERRY_ROUTES_LATLNG } from '../config/mapBounds';
 import { getVehicleSpec } from '../config/vehicles';
-import { buildVehicleVisual } from '../models/vehicleFactory';
+import { glbRegistry } from '../models/glbRegistry';
 import { VehicleId, VehicleVisual } from '../types';
+import { TaiwanTrafficSignals } from '../world/trafficSignals';
 import { RoadEdge, TamsuiWorldData } from '../world/worldData';
 
 export interface NpcVehicle {
@@ -19,138 +19,93 @@ export interface NpcVehicle {
   targetSpeed: number;
   wheelSpin: number;
   radius: number;
-  stoppedTime: number;
+  hp: number;
+  destroyed: boolean;
+  wreckTimer: number;
+  wreckVel: THREE.Vector3;
+  wreckRotVel: THREE.Vector3;
   panickedTimer: number;
-  isFerry?: boolean;
-  ferryRoute?: [number, number][];
-  ferrySeg?: number;
-  ferryT?: number;
-  ferryDir?: number;
 }
 
-// Authentic Tamsui street vehicle mix!
+// 100% REAL .GLB TAIWAN STREET TRAFFIC MIX!
 const TRAFFIC_POOL: { id: VehicleId; colors: string[]; weight: number }[] = [
-  { id: 'sym-scooter-125', colors: ['#e2e8f0', '#475569', '#1e222a', '#0284c7', '#dc2626'], weight: 28 },
-  { id: 'altis-taxi', colors: ['#f5b800'], weight: 18 },
-  { id: 'toyota-rav4', colors: ['#f8fafc', '#cbd5e1', '#64748b', '#1e242c', '#254a78'], weight: 22 },
-  { id: 'veryca-truck', colors: ['#2272b8', '#2272b8', '#edf2f7'], weight: 10 },
-  { id: 'tamsui-bus-r26', colors: ['#f8fafc'], weight: 7 },
-  { id: 'honda-ct125', colors: ['#c8231c', '#435742', '#948668'], weight: 7 },
-  { id: 'benz-g63', colors: ['#1f242c', '#eef2f6'], weight: 4 },
-  { id: 'gtr-r35', colors: ['#e5e7eb', '#1d4ed8', '#475569'], weight: 4 },
+  { id: 'altis-taxi', colors: ['#facc15'], weight: 22 },
+  { id: 'corolla-cross', colors: ['#f1f5f9', '#94a3b8', '#18181b', '#b91c1c'], weight: 22 },
+  { id: 'honda-crv', colors: ['#e2e8f0', '#475569', '#1e3a8a'], weight: 18 },
+  { id: 'honda-cb750', colors: ['#eab308', '#dc2626', '#1e293b'], weight: 16 },
+  { id: 'mazda-titan', colors: ['#2563eb', '#2563eb', '#f8fafc'], weight: 12 },
+  { id: 'mercedes-gclass', colors: ['#18181b', '#f8fafc'], weight: 6 },
+  { id: 'ferrari-458', colors: ['#cc0000', '#eab308'], weight: 4 },
 ];
 
-function pickWeightedVehicle(): { id: VehicleId; color: string } {
+function pickTrafficModel(): { id: VehicleId; color: string } {
   const total = TRAFFIC_POOL.reduce((s, p) => s + p.weight, 0);
   let r = Math.random() * total;
   for (const item of TRAFFIC_POOL) {
     r -= item.weight;
-    if (r <= 0) {
-      const color = item.colors[Math.floor(Math.random() * item.colors.length)];
-      return { id: item.id, color };
-    }
+    if (r <= 0) return { id: item.id, color: item.colors[Math.floor(Math.random() * item.colors.length)] };
   }
-  return { id: 'altis-taxi', color: '#f5b800' };
+  return { id: 'altis-taxi', color: '#facc15' };
 }
 
 export class NpcTrafficSystem {
   public vehicles: NpcVehicle[] = [];
   private scene: THREE.Scene;
   private world: TamsuiWorldData;
+  private signals: TaiwanTrafficSignals;
   private nextId = 1;
-  private readonly MAX_ROAD_NPCS = 40;
+  private readonly MAX_NPCS = 34;
 
-  constructor(scene: THREE.Scene, world: TamsuiWorldData) {
+  constructor(scene: THREE.Scene, world: TamsuiWorldData, signals: TaiwanTrafficSignals) {
     this.scene = scene;
     this.world = world;
+    this.signals = signals;
   }
 
   public initAround(playerPos: THREE.Vector3): void {
-    // 1. Spawn dense realistic Tamsui road NPCs (18 close-range + 22 mid-range around player!)
-    for (let i = 0; i < this.MAX_ROAD_NPCS; i++) {
-      const minD = i < 18 ? 14 : 95;
-      const maxD = i < 18 ? 120 : 320;
+    for (let i = 0; i < this.MAX_NPCS; i++) {
+      const minD = i < 16 ? 16 : 95;
+      const maxD = i < 16 ? 125 : 310;
       const edge = this.pickEdgeNear(playerPos, minD, maxD);
-      if (!edge) continue;
-      this.spawnRoadNpc(edge, Math.random() * edge.totalLen);
-    }
-
-    // 2. Spawn 3 real Tamsui River Ferries cruising between Tamsui Pier, Fisherman's Wharf & Bali!
-    for (let i = 0; i < TAMSUI_FERRY_ROUTES_LATLNG.length; i++) {
-      const routeXZ = TAMSUI_FERRY_ROUTES_LATLNG[i].map(([lat, lng]) =>
-        this.world.latLngToXZ(lat, lng)
-      );
-      const visual = buildVehicleVisual('tamsui-ferry', '#f8fafc');
-      this.scene.add(visual.root);
-      const startPt = routeXZ[0];
-      const npc: NpcVehicle = {
-        id: this.nextId++,
-        vehicleId: 'tamsui-ferry',
-        color: '#f8fafc',
-        visual,
-        edge: this.world.roadEdges[0],
-        distOnEdge: 0,
-        laneOffset: 0,
-        position: new THREE.Vector3(startPt[0], 0.25, startPt[1]),
-        yaw: 0,
-        speed: 6.5,
-        targetSpeed: 6.5,
-        wheelSpin: 0,
-        radius: 4.5,
-        stoppedTime: 0,
-        panickedTimer: 0,
-        isFerry: true,
-        ferryRoute: routeXZ,
-        ferrySeg: 0,
-        ferryT: i * 0.3,
-        ferryDir: 1,
-      };
-      this.vehicles.push(npc);
+      if (edge) this.spawnNpc(edge, Math.random() * edge.totalLen);
     }
   }
 
   public reclusterAround(playerPos: THREE.Vector3): void {
-    let idx = 0;
-    for (const npc of this.vehicles) {
-      if (npc.isFerry) continue;
-      const minD = idx < 18 ? 14 : 95;
-      const maxD = idx < 18 ? 120 : 310;
-      const edge = this.pickEdgeNear(playerPos, minD, maxD);
-      if (edge) {
-        npc.edge = edge;
-        npc.distOnEdge = Math.random() * edge.totalLen * 0.7;
-        this.sampleEdgePose(npc);
-      }
-      idx++;
-    }
+    this.vehicles.forEach((npc, idx) => {
+      const edge = this.pickEdgeNear(playerPos, idx < 16 ? 16 : 95, idx < 16 ? 125 : 310);
+      if (!edge) return;
+      npc.edge = edge;
+      npc.distOnEdge = Math.random() * edge.totalLen * 0.7;
+      npc.destroyed = false;
+      npc.hp = getVehicleSpec(npc.vehicleId).maxHp;
+      npc.visual.bodyGroup.rotation.set(0, 0, 0);
+      this.samplePose(npc);
+    });
   }
 
-  private pickEdgeNear(center: THREE.Vector3, minDist: number, maxDist: number): RoadEdge | null {
+  private pickEdgeNear(center: THREE.Vector3, minD: number, maxD: number): RoadEdge | null {
     const pool = this.world.majorEdges.length > 40 ? this.world.majorEdges : this.world.roadEdges;
     if (!pool.length) return null;
-    for (let tries = 0; tries < 40; tries++) {
-      const e = (tries < 25 ? pool : this.world.roadEdges)[
-        Math.floor(Math.random() * (tries < 25 ? pool.length : this.world.roadEdges.length))
-      ];
+    for (let tries = 0; tries < 42; tries++) {
+      const arr = tries < 26 ? pool : this.world.roadEdges;
+      const e = arr[Math.floor(Math.random() * arr.length)];
       const mx = (e.from.x + e.to.x) * 0.5;
       const mz = (e.from.z + e.to.z) * 0.5;
       const d = Math.hypot(mx - center.x, mz - center.z);
-      if (d >= minDist && d <= maxDist) return e;
+      if (d >= minD && d <= maxD) return e;
     }
     return pool[Math.floor(Math.random() * pool.length)];
   }
 
-  private spawnRoadNpc(edge: RoadEdge, dist: number): void {
-    const { id, color } = pickWeightedVehicle();
+  private spawnNpc(edge: RoadEdge, dist: number): void {
+    const { id, color } = pickTrafficModel();
     const spec = getVehicleSpec(id);
-    const visual = buildVehicleVisual(id, color);
+    const visual = glbRegistry.buildVehicleInstance(id, color, false);
     this.scene.add(visual.root);
 
-    // Taiwan drives on the RIGHT side of the road!
-    const laneOffset = edge.road.ow !== 0 ? (Math.random() - 0.5) * 2.2 : spec.category === 'moto' ? 2.4 : 1.75;
-    const baseSpeed =
-      (edge.road.t === 3 ? 15.5 : edge.road.t === 2 ? 11.5 : 7.5) *
-      (spec.category === 'bus' ? 0.78 : spec.category === 'moto' ? 1.08 : 0.9 + Math.random() * 0.25);
+    const laneOffset = edge.road.ow !== 0 ? (Math.random() - 0.5) * 2.0 : spec.category === 'moto' ? 2.6 : 2.1;
+    const baseSpd = (edge.road.t === 3 ? 15.5 : edge.road.t === 2 ? 11.5 : 8.0) * (0.85 + Math.random() * 0.3);
 
     const npc: NpcVehicle = {
       id: this.nextId++,
@@ -162,18 +117,22 @@ export class NpcTrafficSystem {
       laneOffset,
       position: new THREE.Vector3(),
       yaw: 0,
-      speed: baseSpeed,
-      targetSpeed: baseSpeed,
+      speed: baseSpd,
+      targetSpeed: baseSpd,
       wheelSpin: 0,
-      radius: Math.max(1.0, spec.length * 0.45),
-      stoppedTime: 0,
+      radius: Math.max(1.1, spec.length * 0.44),
+      hp: spec.maxHp,
+      destroyed: false,
+      wreckTimer: 0,
+      wreckVel: new THREE.Vector3(),
+      wreckRotVel: new THREE.Vector3(),
       panickedTimer: 0,
     };
-    this.sampleEdgePose(npc);
+    this.samplePose(npc);
     this.vehicles.push(npc);
   }
 
-  private sampleEdgePose(npc: NpcVehicle): void {
+  private samplePose(npc: NpcVehicle): void {
     const e = npc.edge;
     let rem = npc.distOnEdge;
     let idx = 0;
@@ -188,12 +147,11 @@ export class NpcTrafficSystem {
     const vx = bx - ax, vz = bz - az;
     const invL = 1 / Math.max(0.01, Math.hypot(vx, vz));
     const dirX = vx * invL, dirZ = vz * invL;
-    // Right-hand perpendicular vector in ENU XZ plane: (-dirZ, dirX)
-    const rightX = -dirZ, rightZ = dirX;
+    const rx = -dirZ, rz = dirX;
 
-    const x = ax + vx * t + rightX * npc.laneOffset;
-    const z = az + vz * t + rightZ * npc.laneOffset;
-    const y = this.world.getElevation(x, z);
+    const x = ax + vx * t + rx * npc.laneOffset;
+    const z = az + vz * t + rz * npc.laneOffset;
+    const y = this.world.getElevation(x, z) + 0.25;
     npc.position.set(x, y, z);
 
     const targetYaw = Math.atan2(-dirX, -dirZ);
@@ -202,14 +160,23 @@ export class NpcTrafficSystem {
     npc.yaw += diff * 0.25;
   }
 
-  private advanceEdge(npc: NpcVehicle): void {
-    const outEdges = npc.edge.to.edges.filter((cand) => cand.to !== npc.edge.from);
-    if (outEdges.length > 0) {
-      npc.edge = outEdges[Math.floor(Math.random() * outEdges.length)];
-    } else if (npc.edge.to.edges.length > 0) {
-      npc.edge = npc.edge.to.edges[0];
+  public damageNpc(npc: NpcVehicle, dmg: number, blastOrigin?: THREE.Vector3): boolean {
+    if (npc.destroyed) return false;
+    npc.hp -= dmg;
+    npc.panickedTimer = 5.0;
+    if (npc.hp <= 0) {
+      npc.destroyed = true;
+      npc.wreckTimer = 8.0;
+      const dir = blastOrigin
+        ? npc.position.clone().sub(blastOrigin).normalize()
+        : new THREE.Vector3(Math.random() - 0.5, 0, Math.random() - 0.5).normalize();
+      npc.wreckVel.set(dir.x * 11, 8.5 + Math.random() * 4, dir.z * 11);
+      npc.wreckRotVel.set((Math.random() - 0.5) * 4, (Math.random() - 0.5) * 4, (Math.random() - 0.5) * 5);
+      // Charred dark wreck tint
+      npc.visual.paintMats.forEach((m) => m.color.setHex(0x1f1f1f));
+      return true; // exploded!
     }
-    npc.distOnEdge = 0;
+    return false;
   }
 
   public update(
@@ -217,130 +184,113 @@ export class NpcTrafficSystem {
     playerPos: THREE.Vector3,
     playerSpeed: number,
     playerRadius: number,
-    timeSec: number,
-    onPlayerCollide: (npc: NpcVehicle, impactSpeed: number) => void
+    onCollide: (npc: NpcVehicle, impact: number) => void
   ): void {
     for (const npc of this.vehicles) {
-      if (npc.isFerry && npc.ferryRoute) {
-        this.updateFerry(npc, dt, timeSec);
+      // Dramatic flying car wreckage physics after explosion!
+      if (npc.destroyed) {
+        npc.wreckTimer -= dt;
+        npc.wreckVel.y -= 20 * dt;
+        npc.position.addScaledVector(npc.wreckVel, dt);
+        const gy = this.world.getElevation(npc.position.x, npc.position.z) + 0.16;
+        if (npc.position.y < gy) {
+          npc.position.y = gy;
+          npc.wreckVel.y *= -0.35;
+          npc.wreckVel.x *= 0.72;
+          npc.wreckVel.z *= 0.72;
+          npc.wreckRotVel.multiplyScalar(0.7);
+        }
+        npc.visual.root.position.copy(npc.position);
+        npc.visual.bodyGroup.rotation.x += npc.wreckRotVel.x * dt;
+        npc.visual.bodyGroup.rotation.z += npc.wreckRotVel.z * dt;
+        if (npc.wreckTimer <= 0) {
+          const e = this.pickEdgeNear(playerPos, 150, 310);
+          if (e) {
+            npc.edge = e;
+            npc.distOnEdge = Math.random() * e.totalLen * 0.5;
+            npc.destroyed = false;
+            npc.hp = getVehicleSpec(npc.vehicleId).maxHp;
+            npc.visual.setColor(npc.color);
+            npc.visual.bodyGroup.rotation.set(0, 0, 0);
+            this.samplePose(npc);
+          }
+        }
         continue;
       }
 
-      // Despawn & recycle NPC vehicles > 360m away from player so traffic is always dense around you!
       const distToPlayer = Math.hypot(npc.position.x - playerPos.x, npc.position.z - playerPos.z);
-      if (distToPlayer > 360) {
-        const newEdge = this.pickEdgeNear(playerPos, 95, 290);
-        if (newEdge) {
-          npc.edge = newEdge;
-          npc.distOnEdge = Math.random() * newEdge.totalLen * 0.6;
-          this.sampleEdgePose(npc);
+      if (distToPlayer > 350) {
+        const ne = this.pickEdgeNear(playerPos, 110, 290);
+        if (ne) {
+          npc.edge = ne;
+          npc.distOnEdge = Math.random() * ne.totalLen * 0.6;
+          this.samplePose(npc);
           continue;
         }
       }
 
-      // Obstacle avoidance: slow down if player or another NPC is right ahead!
       const fwdX = -Math.sin(npc.yaw);
       const fwdZ = -Math.cos(npc.yaw);
       let desired = npc.panickedTimer > 0 ? npc.targetSpeed * 1.45 : npc.targetSpeed;
       if (npc.panickedTimer > 0) npc.panickedTimer -= dt;
 
-      // Check player ahead
+      // Obey REAL Taiwan Red/Yellow Traffic Lights!
+      if (npc.panickedTimer <= 0 && this.signals.shouldStopForRed(npc.position.x, npc.position.z, fwdX, fwdZ)) {
+        desired = 0;
+      }
+
+      // Yield to player ahead & check collision
       const px = playerPos.x - npc.position.x;
       const pz = playerPos.z - npc.position.z;
       const pDist = Math.hypot(px, pz);
       const pAhead = px * fwdX + pz * fwdZ;
       const pLat = Math.abs(px * -fwdZ + pz * fwdX);
-      if (pAhead > 0 && pAhead < 14 && pLat < npc.radius + playerRadius + 1.1) {
-        desired = 0;
-      }
-
-      // Check collision with player!
+      if (pAhead > 0 && pAhead < 14 && pLat < npc.radius + playerRadius + 1.0) desired = 0;
       if (pDist < npc.radius + playerRadius) {
-        const impact = Math.max(Math.abs(playerSpeed), npc.speed);
-        onPlayerCollide(npc, impact);
+        onCollide(npc, Math.max(Math.abs(playerSpeed), npc.speed));
         npc.speed = 0;
         npc.panickedTimer = 4.0;
       }
 
-      // Check other NPC ahead on same direction
+      // Car-following distance behind other NPCs
       for (const other of this.vehicles) {
-        if (other === npc || other.isFerry) continue;
+        if (other === npc) continue;
         const ox = other.position.x - npc.position.x;
         const oz = other.position.z - npc.position.z;
-        const d2 = ox * ox + oz * oz;
-        if (d2 > 225) continue;
+        if (ox * ox + oz * oz > 210) continue;
         const ahead = ox * fwdX + oz * fwdZ;
         const lat = Math.abs(ox * -fwdZ + oz * fwdX);
-        if (ahead > 0 && ahead < 12.5 && lat < 2.4) {
-          desired = Math.min(desired, other.speed * 0.7);
-          if (ahead < npc.radius + other.radius + 2.5) desired = 0;
+        if (ahead > 0 && ahead < 13 && lat < 2.3) {
+          desired = Math.min(desired, other.speed * 0.65);
+          if (ahead < npc.radius + other.radius + 2.8) desired = 0;
         }
       }
 
-      const accelRate = desired < npc.speed ? 12 : 4.2;
-      npc.speed = THREE.MathUtils.lerp(npc.speed, desired, Math.min(1, dt * accelRate));
+      npc.speed = THREE.MathUtils.lerp(npc.speed, desired, Math.min(1, dt * (desired < npc.speed ? 12 : 4.2)));
       npc.distOnEdge += npc.speed * dt;
       if (npc.distOnEdge >= npc.edge.totalLen) {
-        this.advanceEdge(npc);
+        const nexts = npc.edge.to.edges.filter((c) => c.to !== npc.edge.from);
+        npc.edge = nexts.length ? nexts[Math.floor(Math.random() * nexts.length)] : npc.edge.to.edges[0] ?? npc.edge;
+        npc.distOnEdge = 0;
       }
 
-      this.sampleEdgePose(npc);
+      this.samplePose(npc);
       const spec = getVehicleSpec(npc.vehicleId);
       npc.wheelSpin += (npc.speed * dt) / Math.max(0.2, spec.wheelRadius);
-
       npc.visual.root.position.copy(npc.position);
       npc.visual.root.rotation.set(0, npc.yaw, 0);
       const slope = this.world.getTerrainSlope(npc.position.x, npc.position.z, npc.yaw);
       npc.visual.bodyGroup.rotation.set(slope.pitch, 0, slope.roll);
-      for (const w of npc.visual.spinWheels) {
-        w.rotation.x = -npc.wheelSpin;
-      }
-      for (const bm of npc.visual.brakeLightMats) {
-        bm.emissiveIntensity = desired < 1 ? 3.2 : 0.65;
-      }
+      for (const w of npc.visual.spinWheels) w.rotation.x = -npc.wheelSpin;
+      for (const bm of npc.visual.brakeGlows) bm.emissiveIntensity = desired < 1 ? 3.5 : 0.7;
     }
   }
 
-  private updateFerry(npc: NpcVehicle, dt: number, timeSec: number): void {
-    const pts = npc.ferryRoute!;
-    let seg = npc.ferrySeg ?? 0;
-    let dir = npc.ferryDir ?? 1;
-    let t = npc.ferryT ?? 0;
-
-    const a = pts[seg];
-    const b = pts[seg + dir];
-    const len = Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]));
-    t += (npc.speed * dt) / len;
-    if (t >= 1) {
-      t = 0;
-      seg += dir;
-      if (seg >= pts.length - 1) {
-        seg = pts.length - 1;
-        dir = -1;
-      } else if (seg <= 0) {
-        seg = 0;
-        dir = 1;
-      }
-    }
-    npc.ferrySeg = seg;
-    npc.ferryDir = dir;
-    npc.ferryT = t;
-
-    const pa = pts[seg];
-    const pb = pts[seg + dir];
-    const x = pa[0] + (pb[0] - pa[0]) * t;
-    const z = pa[1] + (pb[1] - pa[1]) * t;
-    npc.position.set(x, 0.25 + Math.sin(timeSec * 2 + npc.id) * 0.14, z);
-    npc.yaw = Math.atan2(-(pb[0] - pa[0]), -(pb[1] - pa[1]));
-    npc.visual.root.position.copy(npc.position);
-    npc.visual.root.rotation.set(0, npc.yaw, 0);
-  }
-
-  // Find closest hijackable NPC vehicle for GTA `F` carjacking!
   public findNearestHijackable(pos: THREE.Vector3, maxDist = 7.5): NpcVehicle | null {
     let best: NpcVehicle | null = null;
     let bestD = maxDist;
     for (const npc of this.vehicles) {
+      if (npc.destroyed) continue;
       const d = Math.hypot(npc.position.x - pos.x, npc.position.z - pos.z);
       if (d < bestD) {
         bestD = d;
@@ -353,8 +303,7 @@ export class NpcTrafficSystem {
   public removeNpc(npc: NpcVehicle): void {
     this.scene.remove(npc.visual.root);
     this.vehicles = this.vehicles.filter((v) => v !== npc);
-    // Replenish traffic in the distance!
-    const edge = this.pickEdgeNear(npc.position, 220, 420);
-    if (edge) this.spawnRoadNpc(edge, Math.random() * edge.totalLen);
+    const e = this.pickEdgeNear(npc.position, 150, 310);
+    if (e) this.spawnNpc(e, Math.random() * e.totalLen);
   }
 }

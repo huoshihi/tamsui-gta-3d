@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { getVehicleSpec } from '../config/vehicles';
-import { buildHumanRig, HumanRig } from '../models/humanFactory';
-import { buildVehicleVisual } from '../models/vehicleFactory';
+import { AnimatedHumanInstance, glbRegistry } from '../models/glbRegistry';
 import {
   OnFootState,
   RemotePlayerPacket,
@@ -18,7 +17,7 @@ export interface RemotePeer {
   veh: VehicleId;
   color: string;
   visual: VehicleVisual;
-  humanRig: HumanRig;
+  human: AnimatedHumanInstance;
   onFoot: boolean;
   pos: THREE.Vector3;
   targetPos: THREE.Vector3;
@@ -29,7 +28,6 @@ export interface RemotePeer {
   roll: number;
   targetRoll: number;
   speed: number;
-  steer: number;
   braking: boolean;
   lightsOn: boolean;
   sirenOn: boolean;
@@ -42,7 +40,6 @@ export interface RemotePeer {
   footTargetYaw: number;
   footSpeed: number;
   wheelSpin: number;
-  rotorAngle: number;
   lastSeen: number;
   tagEl: HTMLDivElement;
 }
@@ -51,7 +48,7 @@ const MQTT_BROKERS = [
   'wss://broker.emqx.io:8084/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
 ];
-const TOPIC_PREFIX = 'tamsui-gta-3d/v1/room';
+const TOPIC_PREFIX = 'tamsui-gta-3d/v2/room';
 
 function angleDiff(from: number, to: number): number {
   let d = ((to - from + Math.PI) % (Math.PI * 2)) - Math.PI;
@@ -77,6 +74,7 @@ export class MultiplayerManager {
   public onPeersChange?: () => void;
   public onChat?: (ev: RoomEventPacket) => void;
   public onRemoteHit?: (ev: RoomEventPacket) => void;
+  public onRemoteExplosion?: (pos: THREE.Vector3) => void;
 
   constructor(scene: THREE.Scene, tagLayer: HTMLElement) {
     this.scene = scene;
@@ -95,17 +93,12 @@ export class MultiplayerManager {
   public joinRoom(roomCode: string, nickname: string): void {
     const clean = roomCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '') || 'TAMSUI-GTA';
     this.nickname = nickname.trim().slice(0, 16) || '淡水玩家';
-    if (clean !== this.roomCode) {
-      this.clearPeers();
-    }
+    if (clean !== this.roomCode) this.clearPeers();
     this.roomCode = clean;
 
-    if (this.bc) {
-      this.bc.close();
-      this.bc = null;
-    }
+    if (this.bc) { this.bc.close(); this.bc = null; }
     if (typeof BroadcastChannel !== 'undefined') {
-      this.bc = new BroadcastChannel(`tamsui-gta3d-${this.roomCode}`);
+      this.bc = new BroadcastChannel(`tamsui-gta3d-v2-${this.roomCode}`);
       this.bc.onmessage = (ev) => {
         const d = ev.data as { topic: string; payload: string };
         if (d?.topic && d?.payload) this.handleIncoming(d.topic, d.payload);
@@ -169,7 +162,6 @@ export class MultiplayerManager {
       fspd: foot.active ? Math.round(foot.speed * 10) / 10 : undefined,
       t: Date.now(),
     };
-
     const topic = `${TOPIC_PREFIX}/${this.roomCode}/state/${this.clientId}`;
     const raw = JSON.stringify(pkt);
     this.mqtt.publish(topic, raw);
@@ -179,13 +171,7 @@ export class MultiplayerManager {
   public sendChat(text: string): void {
     const clean = text.trim().slice(0, 120);
     if (!clean) return;
-    const pkt: RoomEventPacket = {
-      type: 'chat',
-      id: this.clientId,
-      name: this.nickname,
-      text: clean,
-      t: Date.now(),
-    };
+    const pkt: RoomEventPacket = { type: 'chat', id: this.clientId, name: this.nickname, text: clean, t: Date.now() };
     const topic = `${TOPIC_PREFIX}/${this.roomCode}/event`;
     const raw = JSON.stringify(pkt);
     this.mqtt.publish(topic, raw);
@@ -195,14 +181,19 @@ export class MultiplayerManager {
 
   public sendHit(targetId: string, vx: number, vz: number, dmg: number): void {
     const pkt: RoomEventPacket = {
-      type: 'hit',
-      id: this.clientId,
-      name: this.nickname,
-      targetId,
-      vx: Math.round(vx * 10) / 10,
-      vz: Math.round(vz * 10) / 10,
-      dmg: Math.round(dmg),
-      t: Date.now(),
+      type: 'hit', id: this.clientId, name: this.nickname, targetId,
+      vx: Math.round(vx * 10) / 10, vz: Math.round(vz * 10) / 10, dmg: Math.round(dmg), t: Date.now(),
+    };
+    const topic = `${TOPIC_PREFIX}/${this.roomCode}/event`;
+    const raw = JSON.stringify(pkt);
+    this.mqtt.publish(topic, raw);
+    this.bc?.postMessage({ topic, payload: raw });
+  }
+
+  public sendExplosion(pos: THREE.Vector3): void {
+    const pkt: RoomEventPacket = {
+      type: 'explode', id: this.clientId, name: this.nickname,
+      x: Math.round(pos.x * 10) / 10, y: Math.round(pos.y * 10) / 10, z: Math.round(pos.z * 10) / 10, t: Date.now(),
     };
     const topic = `${TOPIC_PREFIX}/${this.roomCode}/event`;
     const raw = JSON.stringify(pkt);
@@ -221,68 +212,54 @@ export class MultiplayerManager {
         if (!ev || ev.id === this.clientId) return;
         if (ev.type === 'chat') this.onChat?.(ev);
         else if (ev.type === 'hit' && ev.targetId === this.clientId) this.onRemoteHit?.(ev);
+        else if (ev.type === 'explode' && ev.x !== undefined && ev.y !== undefined && ev.z !== undefined) {
+          this.onRemoteExplosion?.(new THREE.Vector3(ev.x, ev.y, ev.z));
+        }
       }
-    } catch {
-      // ignore malformed
-    }
+    } catch { /* ignore */ }
   }
 
   private upsertPeer(pkt: RemotePlayerPacket): void {
     const now = performance.now();
+    const spec = getVehicleSpec(pkt.veh);
+    if (!glbRegistry.isLoaded(spec.glbFile)) {
+      glbRegistry.loadGlb(spec.glbFile).catch(() => {});
+    }
+
     let peer = this.peers.get(pkt.id);
     if (!peer) {
-      const visual = buildVehicleVisual(pkt.veh, pkt.col);
+      const visual = glbRegistry.buildVehicleInstance(pkt.veh, pkt.col, false);
       this.scene.add(visual.root);
 
-      const humanRig = buildHumanRig({ role: 'player', seed: pkt.id.charCodeAt(5) * 31 });
-      humanRig.root.visible = pkt.foot === 1;
-      this.scene.add(humanRig.root);
+      const human = glbRegistry.buildRiggedHuman('player');
+      human.root.visible = pkt.foot === 1;
+      this.scene.add(human.root);
 
       const tagEl = document.createElement('div');
       tagEl.className = 'peer-nameplate';
       this.tagLayer.appendChild(tagEl);
 
       peer = {
-        id: pkt.id,
-        name: pkt.name || '車友',
-        veh: pkt.veh,
-        color: pkt.col,
-        visual,
-        humanRig,
-        onFoot: pkt.foot === 1,
+        id: pkt.id, name: pkt.name || '車友', veh: pkt.veh, color: pkt.col,
+        visual, human, onFoot: pkt.foot === 1,
         pos: new THREE.Vector3(pkt.x, pkt.y, pkt.z),
         targetPos: new THREE.Vector3(pkt.x, pkt.y, pkt.z),
-        yaw: pkt.yaw,
-        targetYaw: pkt.yaw,
-        pitch: pkt.pit,
-        targetPitch: pkt.pit,
-        roll: pkt.rol,
-        targetRoll: pkt.rol,
-        speed: pkt.spd,
-        steer: pkt.str,
-        braking: pkt.brk === 1,
-        lightsOn: pkt.lgt === 1,
-        sirenOn: pkt.srn === 1,
-        hornOn: pkt.hrn === 1,
-        hp: pkt.hp,
-        wanted: pkt.want,
+        yaw: pkt.yaw, targetYaw: pkt.yaw, pitch: pkt.pit, targetPitch: pkt.pit,
+        roll: pkt.rol, targetRoll: pkt.rol, speed: pkt.spd,
+        braking: pkt.brk === 1, lightsOn: pkt.lgt === 1, sirenOn: pkt.srn === 1, hornOn: pkt.hrn === 1,
+        hp: pkt.hp, wanted: pkt.want,
         footPos: new THREE.Vector3(pkt.fx ?? pkt.x, pkt.fy ?? pkt.y, pkt.fz ?? pkt.z),
         footTargetPos: new THREE.Vector3(pkt.fx ?? pkt.x, pkt.fy ?? pkt.y, pkt.fz ?? pkt.z),
-        footYaw: pkt.fyaw ?? pkt.yaw,
-        footTargetYaw: pkt.fyaw ?? pkt.yaw,
-        footSpeed: pkt.fspd ?? 0,
-        wheelSpin: 0,
-        rotorAngle: 0,
-        lastSeen: now,
-        tagEl,
+        footYaw: pkt.fyaw ?? pkt.yaw, footTargetYaw: pkt.fyaw ?? pkt.yaw, footSpeed: pkt.fspd ?? 0,
+        wheelSpin: 0, lastSeen: now, tagEl,
       };
       this.peers.set(pkt.id, peer);
       this.onPeersChange?.();
     } else {
       let metaChanged = false;
-      if (peer.veh !== pkt.veh) {
+      if (peer.veh !== pkt.veh && glbRegistry.isLoaded(spec.glbFile)) {
         this.scene.remove(peer.visual.root);
-        peer.visual = buildVehicleVisual(pkt.veh, pkt.col);
+        peer.visual = glbRegistry.buildVehicleInstance(pkt.veh, pkt.col, false);
         this.scene.add(peer.visual.root);
         peer.veh = pkt.veh;
         peer.color = pkt.col;
@@ -291,10 +268,7 @@ export class MultiplayerManager {
         peer.visual.setColor(pkt.col);
         peer.color = pkt.col;
       }
-      if (peer.name !== pkt.name) {
-        peer.name = pkt.name;
-        metaChanged = true;
-      }
+      if (peer.name !== pkt.name) { peer.name = pkt.name; metaChanged = true; }
       if (metaChanged) this.onPeersChange?.();
 
       peer.targetPos.set(pkt.x, pkt.y, pkt.z);
@@ -302,7 +276,6 @@ export class MultiplayerManager {
       peer.targetPitch = pkt.pit;
       peer.targetRoll = pkt.rol;
       peer.speed = pkt.spd;
-      peer.steer = pkt.str;
       peer.braking = pkt.brk === 1;
       peer.lightsOn = pkt.lgt === 1;
       peer.sirenOn = pkt.srn === 1;
@@ -310,7 +283,7 @@ export class MultiplayerManager {
       peer.hp = pkt.hp;
       peer.wanted = pkt.want;
       peer.onFoot = pkt.foot === 1;
-      peer.humanRig.root.visible = peer.onFoot;
+      peer.human.root.visible = peer.onFoot;
       if (peer.visual.riderGroup) peer.visual.riderGroup.visible = !peer.onFoot;
       if (peer.onFoot && pkt.fx !== undefined && pkt.fy !== undefined && pkt.fz !== undefined) {
         peer.footTargetPos.set(pkt.fx, pkt.fy, pkt.fz);
@@ -321,27 +294,17 @@ export class MultiplayerManager {
     }
   }
 
-  public update(
-    dt: number,
-    camera: THREE.Camera,
-    localPos: THREE.Vector3,
-    timeSec: number
-  ): void {
+  public update(dt: number, camera: THREE.Camera, localPos: THREE.Vector3, timeSec: number): void {
     const now = performance.now();
     const stale: string[] = [];
     const proj = new THREE.Vector3();
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = window.innerWidth, h = window.innerHeight;
 
     for (const [id, peer] of this.peers) {
-      if (now - peer.lastSeen > 8500) {
-        stale.push(id);
-        continue;
-      }
+      if (now - peer.lastSeen > 8500) { stale.push(id); continue; }
       const k = Math.min(1, dt * 12);
       if (peer.pos.distanceToSquared(peer.targetPos) > 1600) peer.pos.copy(peer.targetPos);
       else peer.pos.lerp(peer.targetPos, k);
-
       peer.yaw += angleDiff(peer.yaw, peer.targetYaw) * k;
       peer.pitch = THREE.MathUtils.lerp(peer.pitch, peer.targetPitch, k);
       peer.roll = THREE.MathUtils.lerp(peer.roll, peer.targetRoll, k);
@@ -350,44 +313,37 @@ export class MultiplayerManager {
       peer.visual.root.rotation.set(0, peer.yaw, 0);
       peer.visual.bodyGroup.rotation.set(peer.pitch, 0, peer.roll);
 
-      for (const piv of peer.visual.frontSteerPivots) piv.rotation.y = peer.steer;
       const spec = getVehicleSpec(peer.veh);
       peer.wheelSpin += (peer.speed * dt) / Math.max(0.2, spec.wheelRadius);
       for (const sw of peer.visual.spinWheels) sw.rotation.x = -peer.wheelSpin;
-      if (peer.visual.mainRotor) {
-        peer.rotorAngle += dt * 30;
-        peer.visual.mainRotor.rotation.y = peer.rotorAngle;
-        if (peer.visual.tailRotor) peer.visual.tailRotor.rotation.x = peer.rotorAngle * 2.2;
-      }
-      for (const bm of peer.visual.brakeLightMats) bm.emissiveIntensity = peer.braking ? 3.5 : 0.7;
+      for (const bm of peer.visual.brakeGlows) bm.emissiveIntensity = peer.braking ? 4.0 : 0.7;
       if (peer.visual.sirenRedMat && peer.visual.sirenBlueMat && peer.sirenOn) {
-        const fl = Math.floor(timeSec * 9.5) % 2 === 0;
-        peer.visual.sirenRedMat.emissiveIntensity = fl ? 5.5 : 0.3;
-        peer.visual.sirenBlueMat.emissiveIntensity = fl ? 0.3 : 5.5;
+        const fl = Math.floor(timeSec * 10) % 2 === 0;
+        peer.visual.sirenRedMat.emissiveIntensity = fl ? 6.0 : 0.25;
+        peer.visual.sirenBlueMat.emissiveIntensity = fl ? 0.25 : 6.0;
       }
 
       if (peer.onFoot) {
         peer.footPos.lerp(peer.footTargetPos, Math.min(1, dt * 14));
         peer.footYaw += angleDiff(peer.footYaw, peer.footTargetYaw) * Math.min(1, dt * 14);
-        peer.humanRig.root.position.copy(peer.footPos);
-        peer.humanRig.root.rotation.y = peer.footYaw;
-        peer.humanRig.animate(dt, peer.footSpeed, false);
+        peer.human.root.position.copy(peer.footPos);
+        peer.human.root.rotation.y = peer.footYaw;
+        peer.human.update(dt, peer.footSpeed, false);
       }
 
-      // Floating HTML nameplate projected cleanly over peer
       const anchor = peer.onFoot ? peer.footPos : peer.pos;
       proj.copy(anchor);
-      proj.y += peer.onFoot ? 2.2 : spec.height + 1.1;
+      proj.y += peer.onFoot ? 2.15 : spec.height + 0.9;
       proj.project(camera);
       const dist = Math.round(localPos.distanceTo(anchor));
-      if (proj.z > -1 && proj.z < 1 && dist < 1200) {
+      if (proj.z > -1 && proj.z < 1 && dist < 900) {
         peer.tagEl.style.display = 'flex';
         peer.tagEl.style.left = `${(proj.x * 0.5 + 0.5) * w}px`;
         peer.tagEl.style.top = `${(-proj.y * 0.5 + 0.5) * h}px`;
         const stars = peer.wanted > 0 ? ` ${'★'.repeat(peer.wanted)}` : '';
         const horn = peer.hornOn ? ' 📯' : '';
-        const vehLabel = peer.onFoot ? '🚶徒步' : `${spec.icon} ${spec.name.split(' ')[0]}`;
-        peer.tagEl.innerHTML = `<strong>${this.esc(peer.name)}${stars}${horn}</strong><span>${vehLabel} · ${dist}m</span>`;
+        const vLbl = peer.onFoot ? '🚶徒步' : `${spec.icon} ${spec.name.split(' ')[0]}`;
+        peer.tagEl.innerHTML = `<strong>${this.esc(peer.name)}${stars}${horn}</strong><span>${vLbl} · ${dist}m</span>`;
       } else {
         peer.tagEl.style.display = 'none';
       }
@@ -398,7 +354,7 @@ export class MultiplayerManager {
         const p = this.peers.get(id);
         if (p) {
           this.scene.remove(p.visual.root);
-          this.scene.remove(p.humanRig.root);
+          this.scene.remove(p.human.root);
           p.tagEl.remove();
           this.peers.delete(id);
         }
@@ -410,7 +366,7 @@ export class MultiplayerManager {
   private clearPeers(): void {
     for (const p of this.peers.values()) {
       this.scene.remove(p.visual.root);
-      this.scene.remove(p.humanRig.root);
+      this.scene.remove(p.human.root);
       p.tagEl.remove();
     }
     this.peers.clear();

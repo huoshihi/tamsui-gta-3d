@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getVehicleSpec } from '../config/vehicles';
-import { OnFootState, VehicleId, VehiclePhysicsState, VehicleVisual } from '../types';
+import { OnFootState, TimeOfDay, VehicleId, VehiclePhysicsState, VehicleVisual } from '../types';
 import { TamsuiWorldData } from '../world/worldData';
 
 export interface PlayerInput {
@@ -10,13 +10,12 @@ export interface PlayerInput {
   right: boolean;
   handbrake: boolean;
   boost: boolean;
-  ascend: boolean;
-  descend: boolean;
+  jump: boolean;
   horn: boolean;
 }
 
 export interface PhysicsStepEvents {
-  buildingImpact: number; // >0 when crashed into real Tamsui building
+  buildingImpact: number;
   waterSplash: boolean;
   drifting: boolean;
 }
@@ -44,15 +43,16 @@ export function createInitialVehicleState(
     nitro: 100,
     boosting: false,
     lightsOn: true,
-    sirenOn: !!spec.hasSiren,
+    sirenOn: !!spec.isPolice,
     hornOn: false,
-    airborne: spec.category === 'heli',
-    inWater: spec.category === 'boat',
+    airborne: false,
+    inWater: false,
     hp: spec.maxHp,
     maxHp: spec.maxHp,
     destroyed: false,
     wheelSpin: 0,
-    rotorAngle: 0,
+    suspBounce: 0,
+    suspVel: 0,
   };
 }
 
@@ -61,8 +61,7 @@ export function stepVehiclePhysics(
   vehicleId: VehicleId,
   input: PlayerInput,
   dt: number,
-  world: TamsuiWorldData,
-  timeSec: number
+  world: TamsuiWorldData
 ): PhysicsStepEvents {
   const spec = getVehicleSpec(vehicleId);
   const events: PhysicsStepEvents = {
@@ -75,107 +74,11 @@ export function stepVehiclePhysics(
   const maxSpeedMps = spec.maxSpeedKmh / 3.6;
   const steerInput = (input.left ? 1 : 0) - (input.right ? 1 : 0);
 
-  // ================= HELICOPTER 3D FLIGHT =================
-  if (spec.category === 'heli') {
-    state.airborne = true;
-    const yawRate = 1.65;
-    state.yaw += steerInput * yawRate * dt;
-
-    const fwdX = -Math.sin(state.yaw);
-    const fwdZ = -Math.cos(state.yaw);
-    const targetBoost = input.boost && state.nitro > 4 ? 1.38 : 1.0;
-    state.boosting = targetBoost > 1.0 && (input.forward || input.ascend);
-    state.nitro = state.boosting
-      ? Math.max(0, state.nitro - dt * 22)
-      : Math.min(100, state.nitro + dt * 10);
-
-    const accel = spec.accel * targetBoost;
-    if (input.forward) {
-      state.velocity.x += fwdX * accel * dt;
-      state.velocity.z += fwdZ * accel * dt;
-    } else if (input.backward) {
-      state.velocity.x -= fwdX * accel * 0.72 * dt;
-      state.velocity.z -= fwdZ * accel * 0.72 * dt;
-    }
-    // Air drag
-    const drag = Math.exp(-dt * 1.15);
-    state.velocity.x *= drag;
-    state.velocity.z *= drag;
-    const horizSpd = Math.hypot(state.velocity.x, state.velocity.z);
-    if (horizSpd > maxSpeedMps * targetBoost) {
-      const s = (maxSpeedMps * targetBoost) / horizSpd;
-      state.velocity.x *= s;
-      state.velocity.z *= s;
-    }
-
-    // Vertical collective control (Space = up, Ctrl/Q = down)
-    const vertTarget = (input.ascend ? 22 : 0) - (input.descend ? 20 : 0);
-    state.velocity.y = THREE.MathUtils.lerp(state.velocity.y, vertTarget, Math.min(1, dt * 4.5));
-
-    state.position.addScaledVector(state.velocity, dt);
-    const groundY = world.getElevation(state.position.x, state.position.z);
-    const minAlt = Math.max(2, groundY + 1.5);
-    if (state.position.y < minAlt) {
-      state.position.y = minAlt;
-      if (state.velocity.y < 0) state.velocity.y = 0;
-    }
-    if (state.position.y > 320) state.position.y = 320;
-
-    state.speed = state.velocity.x * fwdX + state.velocity.z * fwdZ;
-    const pitchTarget = input.forward ? -0.22 : input.backward ? 0.16 : 0;
-    const rollTarget = steerInput * 0.34;
-    state.pitch = THREE.MathUtils.lerp(state.pitch, pitchTarget, Math.min(1, dt * 4));
-    state.roll = THREE.MathUtils.lerp(state.roll, rollTarget, Math.min(1, dt * 4));
-    state.rotorAngle += dt * 32;
-    clampToWorldBounds(state, world);
-    return events;
-  }
-
-  // ================= BOAT / TAMSUI FERRY =================
-  if (spec.category === 'boat') {
-    const accel = spec.accel * (input.boost && state.nitro > 4 ? 1.35 : 1.0);
-    state.boosting = input.boost && input.forward && state.nitro > 4;
-    state.nitro = state.boosting
-      ? Math.max(0, state.nitro - dt * 20)
-      : Math.min(100, state.nitro + dt * 11);
-
-    if (input.forward) state.speed += accel * dt;
-    else if (input.backward) state.speed -= spec.brake * 0.7 * dt;
-    else state.speed *= Math.exp(-dt * 0.9);
-
-    state.speed = THREE.MathUtils.clamp(state.speed, -maxSpeedMps * 0.35, maxSpeedMps * 1.35);
-    const turnEff = Math.min(1, Math.abs(state.speed) / 4 + 0.25);
-    const dirSign = state.speed >= -0.5 ? 1 : -1;
-    state.yaw += steerInput * spec.turnRate * turnEff * dirSign * dt;
-
-    const fwdX = -Math.sin(state.yaw);
-    const fwdZ = -Math.cos(state.yaw);
-    const nextX = state.position.x + fwdX * state.speed * dt;
-    const nextZ = state.position.z + fwdZ * state.speed * dt;
-
-    // Keep boats in water (or softly bounce off shorelines!)
-    if (world.isWater(nextX, nextZ)) {
-      state.position.x = nextX;
-      state.position.z = nextZ;
-    } else {
-      state.speed *= -0.35;
-      events.buildingImpact = 0.5;
-    }
-    state.position.y = 0.25 + Math.sin(timeSec * 2.4) * 0.14;
-    state.velocity.set(fwdX * state.speed, 0, fwdZ * state.speed);
-    state.pitch = Math.sin(timeSec * 2.0) * 0.03 + (state.speed / maxSpeedMps) * 0.06;
-    state.roll = THREE.MathUtils.lerp(state.roll, -steerInput * 0.14 * turnEff, Math.min(1, dt * 4));
-    state.inWater = true;
-    clampToWorldBounds(state, world);
-    return events;
-  }
-
-  // ================= LAND VEHICLES (CARS, MOTOS, TRUCKS, BUSES, POLICE) =================
   const boostMult = input.boost && input.forward && state.nitro > 3 && !state.destroyed ? 1.32 : 1.0;
   state.boosting = boostMult > 1.0;
   state.nitro = state.boosting
-    ? Math.max(0, state.nitro - dt * 25)
-    : Math.min(100, state.nitro + dt * (state.drifting ? 18 : 8));
+    ? Math.max(0, state.nitro - dt * 24)
+    : Math.min(100, state.nitro + dt * (state.drifting ? 22 : 9));
 
   state.braking = false;
   state.handbraking = input.handbrake;
@@ -183,12 +86,12 @@ export function stepVehiclePhysics(
   if (!state.destroyed) {
     if (input.forward) {
       if (state.speed < -0.5) {
-        state.speed += spec.brake * 1.4 * dt;
+        state.speed += spec.brake * 1.45 * dt;
         state.braking = true;
       } else {
-        const speedRatio = Math.max(0, state.speed / (maxSpeedMps * boostMult));
-        const torqueCurve = Math.max(0.18, 1 - speedRatio * 0.72);
-        state.speed += spec.accel * boostMult * torqueCurve * dt;
+        const sr = Math.max(0, state.speed / (maxSpeedMps * boostMult));
+        const torque = Math.max(0.2, 1 - sr * 0.72);
+        state.speed += spec.accel * boostMult * torque * dt;
       }
       state.throttle = 1;
     } else if (input.backward) {
@@ -196,7 +99,7 @@ export function stepVehiclePhysics(
         state.speed -= spec.brake * dt;
         state.braking = true;
       } else {
-        state.speed -= spec.accel * 0.55 * dt;
+        state.speed -= spec.accel * 0.52 * dt;
       }
       state.throttle = -0.5;
     } else {
@@ -207,63 +110,58 @@ export function stepVehiclePhysics(
 
     if (input.handbrake) {
       state.braking = true;
-      state.speed *= Math.exp(-dt * (Math.abs(steerInput) > 0 ? 1.6 : 4.2));
+      state.speed *= Math.exp(-dt * (Math.abs(steerInput) > 0 ? 1.55 : 4.2));
     }
   } else {
     state.speed *= Math.exp(-dt * 3.5);
   }
 
-  state.speed = THREE.MathUtils.clamp(state.speed, -maxSpeedMps * 0.3, maxSpeedMps * boostMult);
+  state.speed = THREE.MathUtils.clamp(state.speed, -maxSpeedMps * 0.28, maxSpeedMps * boostMult);
 
-  // Steering & GTA drift mechanics
   const absSpd = Math.abs(state.speed);
-  const targetSteer = steerInput * 0.52;
-  state.steerAngle = THREE.MathUtils.lerp(state.steerAngle, targetSteer, Math.min(1, dt * 11));
+  state.steerAngle = THREE.MathUtils.lerp(state.steerAngle, steerInput * 0.5, Math.min(1, dt * 11));
 
   const isDrifting =
     spec.category !== 'moto' &&
     input.handbrake &&
-    absSpd > 9 &&
+    absSpd > 8.5 &&
     Math.abs(steerInput) > 0;
   state.drifting = isDrifting;
   events.drifting = isDrifting;
 
   if (absSpd > 0.15) {
     const dir = state.speed >= 0 ? 1 : -1;
-    const speedFactor = Math.min(1, absSpd / 6.5) * (1 / (1 + absSpd * 0.011));
-    const driftBonus = isDrifting ? 1.42 : 1.0;
+    const speedFactor = Math.min(1, absSpd / 6.0) * (1 / (1 + absSpd * 0.011));
+    const driftBonus = isDrifting ? 1.45 : 1.0;
     state.yaw += steerInput * spec.turnRate * speedFactor * driftBonus * dir * dt;
   }
 
   const fwdX = -Math.sin(state.yaw);
   const fwdZ = -Math.cos(state.yaw);
 
-  // Lateral grip blending (authentic drift slide when handbraking!)
-  const targetVx = fwdX * state.speed;
-  const targetVz = fwdZ * state.speed;
-  const grip = isDrifting ? 2.4 : spec.category === 'moto' ? 12.0 : 8.5;
-  state.velocity.x = THREE.MathUtils.lerp(state.velocity.x, targetVx, Math.min(1, dt * grip));
-  state.velocity.z = THREE.MathUtils.lerp(state.velocity.z, targetVz, Math.min(1, dt * grip));
+  const grip = isDrifting ? 2.3 : spec.category === 'moto' ? 12.5 : 8.8;
+  state.velocity.x = THREE.MathUtils.lerp(state.velocity.x, fwdX * state.speed, Math.min(1, dt * grip));
+  state.velocity.z = THREE.MathUtils.lerp(state.velocity.z, fwdZ * state.speed, Math.min(1, dt * grip));
 
   state.position.x += state.velocity.x * dt;
   state.position.z += state.velocity.z * dt;
 
-  // Real Tamsui OSM Building Collisions!
-  const collR = Math.max(0.8, Math.min(spec.width, spec.length) * 0.55);
+  // Real 3D Tamsui OSM Building Collisions (cars bounce cleanly off real textured buildings!)
+  const collR = Math.max(0.85, Math.min(spec.width, spec.length) * 0.56);
   const coll = world.resolveBuildingCollision(state.position.x, state.position.z, collR);
   if (coll.hit) {
     state.position.x += coll.pushX;
     state.position.z += coll.pushZ;
-    const impact = absSpd;
-    if (impact > 4) {
-      events.buildingImpact = impact;
-      state.hp = Math.max(0, state.hp - Math.min(28, impact * 0.65));
+    if (absSpd > 4) {
+      events.buildingImpact = absSpd;
+      state.hp = Math.max(0, state.hp - Math.min(30, absSpd * 0.7));
+      state.suspVel -= Math.min(2.5, absSpd * 0.1);
     }
-    state.speed *= -0.28;
-    state.velocity.multiplyScalar(-0.25);
+    state.speed *= -0.32;
+    state.velocity.multiplyScalar(-0.3);
   }
 
-  // Water check (if land vehicle drives into Tamsui River off the pier!)
+  // Water check
   if (world.isWater(state.position.x, state.position.z)) {
     state.inWater = true;
     events.waterSplash = true;
@@ -272,49 +170,44 @@ export function stepVehiclePhysics(
     state.inWater = false;
   }
 
-  // Real Tamsui terrain elevation & hillside pitch/roll
-  const groundY = world.getElevation(state.position.x, state.position.z);
-  state.position.y = THREE.MathUtils.lerp(state.position.y, groundY, Math.min(1, dt * 16));
+  // Real terrain elevation + spring suspension jounce! (flush on top of asphalt yOff=0.24)
+  const groundY = world.getElevation(state.position.x, state.position.z) + 0.25;
+  const deltaY = groundY - state.position.y;
+  if (Math.abs(deltaY) > 0.08) {
+    state.suspVel += THREE.MathUtils.clamp(deltaY * 14, -4, 4) * dt;
+  }
+  state.position.y = THREE.MathUtils.lerp(state.position.y, groundY, Math.min(1, dt * 18));
+
+  // Damped spring suspension bounce
+  state.suspVel += (-state.suspBounce * 68 - state.suspVel * 9.5) * dt;
+  state.suspBounce = THREE.MathUtils.clamp(state.suspBounce + state.suspVel * dt, -0.16, 0.16);
 
   const slope = world.getTerrainSlope(state.position.x, state.position.z, state.yaw);
-  const accelSquat = (state.throttle * 0.035) - (state.braking && absSpd > 3 ? 0.055 : 0);
-  state.pitch = THREE.MathUtils.lerp(state.pitch, slope.pitch + accelSquat, Math.min(1, dt * 8));
+  const accelSquat = state.throttle * 0.032 - (state.braking && absSpd > 3 ? 0.055 : 0);
+  state.pitch = THREE.MathUtils.lerp(state.pitch, slope.pitch + accelSquat, Math.min(1, dt * 8.5));
 
   const maxLeanRad = (spec.maxLeanDeg * Math.PI) / 180;
   const speedNorm = Math.min(1, absSpd / 18);
   const targetLean =
     spec.category === 'moto'
-      ? steerInput * maxLeanRad * speedNorm // Motorcycles lean INTO the turn!
-      : -steerInput * maxLeanRad * speedNorm; // Cars body-roll OUTWARD!
-  state.roll = THREE.MathUtils.lerp(state.roll, slope.roll + targetLean, Math.min(1, dt * 8));
+      ? steerInput * maxLeanRad * speedNorm
+      : -steerInput * maxLeanRad * speedNorm;
+  state.roll = THREE.MathUtils.lerp(state.roll, slope.roll + targetLean, Math.min(1, dt * 8.5));
 
   state.wheelSpin += (state.speed * dt) / Math.max(0.2, spec.wheelRadius);
-  clampToWorldBounds(state, world);
-  return events;
-}
 
-function clampToWorldBounds(state: VehiclePhysicsState, world: TamsuiWorldData): void {
+  // Soft bounds clamp
   const pad = 25;
-  if (state.position.x < world.minX + pad) {
-    state.position.x = world.minX + pad;
-    state.speed *= 0.5;
-  } else if (state.position.x > world.maxX - pad) {
-    state.position.x = world.maxX - pad;
-    state.speed *= 0.5;
-  }
-  if (state.position.z < world.minZ + pad) {
-    state.position.z = world.minZ + pad;
-    state.speed *= 0.5;
-  } else if (state.position.z > world.maxZ - pad) {
-    state.position.z = world.maxZ - pad;
-    state.speed *= 0.5;
-  }
+  state.position.x = THREE.MathUtils.clamp(state.position.x, world.minX + pad, world.maxX - pad);
+  state.position.z = THREE.MathUtils.clamp(state.position.z, world.minZ + pad, world.maxZ - pad);
+
+  return events;
 }
 
 export function stepOnFootPhysics(
   foot: OnFootState,
   input: PlayerInput,
-  cameraHeadingDeg: number,
+  cameraHeadingRad: number,
   dt: number,
   world: TamsuiWorldData
 ): void {
@@ -323,18 +216,17 @@ export function stepOnFootPhysics(
   const mag = Math.hypot(moveFwd, moveRight);
 
   foot.sprinting = input.boost && mag > 0.1;
-  const maxSpd = foot.sprinting ? 8.8 : 4.6;
+  const maxSpd = foot.sprinting ? 8.2 : 4.2;
 
   if (mag > 0.1) {
-    const camRad = (cameraHeadingDeg * Math.PI) / 180;
-    // Camera forward in ENU: (sin(H), -cos(H)), camera right: (cos(H), sin(H))
-    const dx = (Math.sin(camRad) * moveFwd + Math.cos(camRad) * moveRight) / mag;
-    const dz = (-Math.cos(camRad) * moveFwd + Math.sin(camRad) * moveRight) / mag;
+    // Camera forward in XZ: (sin(H), -cos(H)), camera right: (cos(H), sin(H))
+    const dx = (Math.sin(cameraHeadingRad) * moveFwd + Math.cos(cameraHeadingRad) * moveRight) / mag;
+    const dz = (-Math.cos(cameraHeadingRad) * moveFwd + Math.sin(cameraHeadingRad) * moveRight) / mag;
     const targetYaw = Math.atan2(-dx, -dz);
     let diff = ((targetYaw - foot.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
     if (diff < -Math.PI) diff += Math.PI * 2;
-    foot.yaw += diff * Math.min(1, dt * 12);
-    foot.speed = THREE.MathUtils.lerp(foot.speed, maxSpd, Math.min(1, dt * 10));
+    foot.yaw += diff * Math.min(1, dt * 13);
+    foot.speed = THREE.MathUtils.lerp(foot.speed, maxSpd, Math.min(1, dt * 11));
 
     foot.position.x += dx * foot.speed * dt;
     foot.position.z += dz * foot.speed * dt;
@@ -345,61 +237,65 @@ export function stepOnFootPhysics(
       foot.position.z += coll.pushZ;
     }
   } else {
-    foot.speed = THREE.MathUtils.lerp(foot.speed, 0, Math.min(1, dt * 12));
+    foot.speed = THREE.MathUtils.lerp(foot.speed, 0, Math.min(1, dt * 13));
+  }
+
+  // GTA Jump physics!
+  const groundY = world.getElevation(foot.position.x, foot.position.z) + 0.24;
+  if (input.jump && foot.grounded) {
+    foot.velocityY = 6.2;
+    foot.grounded = false;
+  }
+  foot.velocityY -= 17.5 * dt;
+  foot.position.y += foot.velocityY * dt;
+  if (foot.position.y <= groundY) {
+    foot.position.y = groundY;
+    foot.velocityY = 0;
+    foot.grounded = true;
   }
 
   foot.position.x = THREE.MathUtils.clamp(foot.position.x, world.minX + 15, world.maxX - 15);
   foot.position.z = THREE.MathUtils.clamp(foot.position.z, world.minZ + 15, world.maxZ - 15);
-  const gy = world.getElevation(foot.position.x, foot.position.z);
-  foot.position.y = THREE.MathUtils.lerp(foot.position.y, gy, Math.min(1, dt * 14));
 }
 
 export function applyVehicleVisualState(
   visual: VehicleVisual,
   state: VehiclePhysicsState,
-  timeSec: number
+  timeSec: number,
+  timeOfDay: TimeOfDay
 ): void {
   visual.root.position.copy(state.position);
   visual.root.rotation.set(0, state.yaw, 0);
+  visual.bodyGroup.position.y = state.suspBounce;
   visual.bodyGroup.rotation.set(state.pitch, 0, state.roll);
 
-  for (const pivot of visual.frontSteerPivots) {
-    pivot.rotation.y = state.steerAngle;
-  }
   for (const w of visual.spinWheels) {
     w.rotation.x = -state.wheelSpin;
   }
-  if (visual.mainRotor) {
-    visual.mainRotor.rotation.y = state.rotorAngle;
+
+  const headBeamPower = state.lightsOn ? (timeOfDay === 'night' ? 42 : timeOfDay === 'sunset' ? 16 : 0) : 0;
+  if (visual.headlightSpotL) visual.headlightSpotL.intensity = headBeamPower;
+  if (visual.headlightSpotR) visual.headlightSpotR.intensity = headBeamPower;
+
+  for (const hm of visual.headlightGlows) {
+    hm.emissiveIntensity = state.lightsOn ? (timeOfDay === 'night' ? 3.8 : 2.0) : 0.15;
   }
-  if (visual.tailRotor) {
-    visual.tailRotor.rotation.x = state.rotorAngle * 2.2;
-  }
-  for (const bm of visual.brakeLightMats) {
-    bm.emissiveIntensity = state.braking ? 3.8 : 0.75;
-  }
-  for (const hm of visual.headlightMats) {
-    hm.emissiveIntensity = state.lightsOn ? 2.4 : 0.2;
+  for (const bm of visual.brakeGlows) {
+    bm.emissiveIntensity = state.braking ? 4.5 : 0.85;
   }
 
-  // Flashing Taiwan Police Red/Blue LED Lightbar!
   if (visual.sirenRedMat && visual.sirenBlueMat) {
     if (state.sirenOn) {
-      const flash = Math.floor(timeSec * 9.5) % 2 === 0;
-      visual.sirenRedMat.emissiveIntensity = flash ? 5.5 : 0.35;
-      visual.sirenBlueMat.emissiveIntensity = flash ? 0.35 : 5.5;
-      if (visual.sirenRedLight) visual.sirenRedLight.intensity = flash ? 6.0 : 0;
-      if (visual.sirenBlueLight) visual.sirenBlueLight.intensity = flash ? 0 : 6.0;
+      const f = Math.floor(timeSec * 10) % 2 === 0;
+      visual.sirenRedMat.emissiveIntensity = f ? 6.0 : 0.3;
+      visual.sirenBlueMat.emissiveIntensity = f ? 0.3 : 6.0;
+      if (visual.sirenRedLight) visual.sirenRedLight.intensity = f ? 24 : 0;
+      if (visual.sirenBlueLight) visual.sirenBlueLight.intensity = f ? 0 : 24;
     } else {
-      visual.sirenRedMat.emissiveIntensity = 0.25;
-      visual.sirenBlueMat.emissiveIntensity = 0.25;
+      visual.sirenRedMat.emissiveIntensity = 0.2;
+      visual.sirenBlueMat.emissiveIntensity = 0.2;
       if (visual.sirenRedLight) visual.sirenRedLight.intensity = 0;
       if (visual.sirenBlueLight) visual.sirenBlueLight.intensity = 0;
     }
-  }
-
-  // Fade contact shadow smoothly when helicopter climbs high
-  if (visual.shadowMesh) {
-    visual.shadowMesh.visible = !state.airborne || state.position.y < 35;
   }
 }

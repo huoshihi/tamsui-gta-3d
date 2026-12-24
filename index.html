@@ -3,48 +3,36 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>淡水實景 GTA 3D Online｜Google 3D Maps 開放世界</title>
+  <title>淡水實景 GTA 3D Online｜寫實 3D 開放世界</title>
   <link rel="stylesheet" href="./src/style.css" />
 </head>
 <body>
-  <!-- Layer 1: Real Google Maps Platform 3D Maps (Photorealistic 3D Tamsui!) -->
-  <div id="map-3d-root"></div>
-
-  <!-- Layer 2: Pixel-Synced Three.js WebGL2 PBR Layer (Vehicles, NPCs, Police, FX, Multiplayer) -->
+  <!-- Full-Screen Crisp 3D Three.js WebGL2 Engine (Real Tamsui OSM World + Real .GLB Vehicles & Humans) -->
   <canvas id="three-canvas"></canvas>
 
-  <!-- Layer 3: Projected Multiplayer Nameplates -->
+  <!-- Projected Multiplayer Nameplates -->
   <div id="nameplate-layer"></div>
 
-  <!-- Auth / Referrer Diagnostics Banner (hidden unless Google Maps triggers auth error) -->
-  <div id="auth-banner" class="hidden">
-    <div class="auth-banner-inner">
-      <strong>⚠️ Google Maps 3D API 網域限制提示</strong>
-      <p id="auth-banner-msg"></p>
-      <div class="auth-banner-actions">
-        <button id="btn-auth-settings" class="btn-accent">更換 API Key / 查看白名單設定</button>
-        <button id="btn-auth-dismiss" class="btn-ghost">關閉</button>
-      </div>
-    </div>
-  </div>
+  <!-- On-Foot Aim Crosshair -->
+  <div id="crosshair" class="crosshair hidden"></div>
 
   <!-- Loading Splash -->
   <div id="loading-screen">
     <div class="loader-card">
-      <div class="loader-badge">GOOGLE MAPS 3D × TAMSUI OPEN WORLD</div>
+      <div class="loader-badge">REAL TAMSUI OSM 3D × 15 REAL .GLB VEHICLES × MULTIPLAYER</div>
       <h1>淡水實景 GTA 3D Online</h1>
-      <p class="loader-sub">淡水老街 · 淡江大學 · 漁人碼頭 · 淡江大橋 · 沙崙 · 竿蓁林 · 八里挖子尾</p>
+      <p class="loader-sub">真實淡水 1,212 條街道 · 2,311 棟 3D 建築與招牌 · 41 處紅綠燈 · 175m 淡江大橋 · 全高精度實車建模</p>
       <div class="loader-bar"><div id="loader-fill"></div></div>
-      <div id="loader-status">正在載入 Google 3D 真實淡水地景與道路網路...</div>
+      <div id="loader-status">正在載入淡水實景資料與高精度 .GLB 車輛模型...</div>
       <div class="loader-controls-preview">
         <span><b>WASD</b> 駕駛／步行</span>
-        <span><b>Space</b> 手煞車甩尾／上升</span>
-        <span><b>Shift</b> 氮氣加速／衝刺</span>
-        <span><b>F</b> 上下車／搶奪 NPC 車輛</span>
-        <span><b>G</b> 12 款真實載具車庫</span>
-        <span><b>M</b> 淡水實景地標傳送</span>
-        <span><b>C</b> 切換視角</span>
-        <span><b>P</b> 多人連線房間</span>
+        <span><b>Space</b> 手煞車甩尾／跳躍</span>
+        <span><b>Shift</b> 氮氣衝刺／奔跑</span>
+        <span><b>F</b> 下車／搶奪任意 NPC 車</span>
+        <span><b>1~4 + 左鍵</b> 拳擊/手槍/步槍/RPG</span>
+        <span><b>G / N / M</b> 15台實車／任務／地標</span>
+        <span><b>C / T</b> 第一人稱視角／夕陽夜景</span>
+        <span><b>P / V</b> 多人連線／Google 3D 衛星圖</span>
       </div>
     </div>
   </div>
@@ -59,7 +47,7 @@
           <span id="hud-street">中正路 · 淡水老街</span>
         </div>
         <div class="loc-meta">
-          <span id="hud-district">新北市淡水區</span>
+          <span id="hud-district">淡水老街・中正路</span>
           <span>·</span>
           <span id="hud-alt">海拔 6m</span>
           <span>·</span>
@@ -68,28 +56,39 @@
       </div>
 
       <div class="toolbar">
-        <button id="btn-garage" title="開啟真實載具車庫 (G)">🏎️ 車庫 <kbd>G</kbd></button>
-        <button id="btn-landmarks" title="淡水實景地標傳送 (M)">📍 地標 <kbd>M</kbd></button>
-        <button id="btn-multiplayer" title="多人即時連線大廳 (P)">👥 連線 <span id="hud-online-count">1</span> <kbd>P</kbd></button>
-        <button id="btn-cam" title="切換相機視角 (C)">🎥 <span id="hud-cam-label">追尾</span> <kbd>C</kbd></button>
-        <button id="btn-map-mode" title="切換衛星 / 混合路標圖層">🛰️ 實景</button>
-        <button id="btn-reset" title="重置回最近道路 (R)">🔄 重置 <kbd>R</kbd></button>
-        <button id="btn-audio" title="音效開關">🔊</button>
-        <button id="btn-settings" title="API Key 與畫質設定">⚙️</button>
+        <button id="btn-garage">🏎️ 車庫 <kbd>G</kbd></button>
+        <button id="btn-missions">🎯 任務 <kbd>N</kbd></button>
+        <button id="btn-landmarks">📍 地標 <kbd>M</kbd></button>
+        <button id="btn-multiplayer">👥 連線 <span id="hud-online-count">1</span> <kbd>P</kbd></button>
+        <button id="btn-time">🌇 <span id="hud-time-label">夕陽</span> <kbd>T</kbd></button>
+        <button id="btn-cam">🎥 <span id="hud-cam-label">GTA追尾</span> <kbd>C</kbd></button>
+        <button id="btn-google-sat" title="以 Google Maps Platform 3D Maps 檢視即時衛星實景">🛰️ Google 3D <kbd>V</kbd></button>
+        <button id="btn-reset">🔄 <kbd>R</kbd></button>
+        <button id="btn-audio">🔊</button>
       </div>
 
-      <div id="net-pill" class="net-pill">
+      <div class="net-pill">
         <span class="net-dot offline" id="net-dot"></span>
         <span id="net-status">連線多人房間中...</span>
       </div>
     </div>
 
+    <!-- Active Mission Banner -->
+    <div id="mission-banner" class="mission-banner hidden">
+      <div class="mission-head">
+        <strong id="mission-title">🏁 淡水極速街頭賽</strong>
+        <span id="mission-timer">120s</span>
+      </div>
+      <div id="mission-desc" class="mission-desc"></div>
+      <button id="btn-mission-cancel" class="btn-mini-ghost">放棄任務</button>
+    </div>
+
     <!-- Top Right: Classic GTA Wanted Stars, Cash, HP -->
     <div class="hud-top-right">
-      <div id="wanted-bar" class="wanted-bar" title="通緝等級（撞車／搶車會觸發台灣警車追捕）">
+      <div id="wanted-bar" class="wanted-bar">
         <span class="star">★</span><span class="star">★</span><span class="star">★</span><span class="star">★</span><span class="star">★</span>
       </div>
-      <div class="gta-cash" id="hud-cash">$ 12,500</div>
+      <div class="gta-cash" id="hud-cash">$ 15,000</div>
       <div class="stat-bars">
         <div class="stat-row">
           <span class="stat-lbl">耐久</span>
@@ -100,10 +99,10 @@
           <div class="bar-track"><div id="bar-nitro" class="bar-fill nitro"></div></div>
         </div>
       </div>
-      <button id="btn-clear-wanted" class="btn-mini hidden">⚡ 消除通緝 (賄賂 $500)</button>
+      <button id="btn-clear-wanted" class="btn-mini hidden">⚡ 消除通緝 ($500)</button>
     </div>
 
-    <!-- Center Toast / Action Prompt -->
+    <!-- Center Toast & Context Prompt -->
     <div id="toast-banner" class="toast-banner hidden"></div>
     <div id="action-prompt" class="action-prompt hidden"></div>
 
@@ -112,7 +111,7 @@
       <div class="chat-panel">
         <div id="chat-log" class="chat-log"></div>
         <div class="chat-input-wrap">
-          <input id="chat-input" type="text" maxlength="100" placeholder="按 Enter 發送即時聊天給同房玩家..." />
+          <input id="chat-input" type="text" maxlength="100" placeholder="按 Enter 與同房玩家即時聊天..." />
         </div>
       </div>
 
@@ -125,14 +124,21 @@
       </div>
     </div>
 
-    <!-- Bottom Right: Realistic Speedometer & Vehicle Status -->
+    <!-- Bottom Right: Speedometer & Weapon Selector -->
     <div class="hud-bottom-right">
+      <div id="weapon-bar" class="weapon-bar hidden">
+        <button data-wpn="fist" class="wpn-btn">1 👊拳擊</button>
+        <button data-wpn="pistol" class="wpn-btn active">2 🔫手槍</button>
+        <button data-wpn="rifle" class="wpn-btn">3 💥步槍</button>
+        <button data-wpn="rpg" class="wpn-btn">4 🚀RPG</button>
+      </div>
+
       <div class="vehicle-card">
         <div class="veh-header">
           <span id="hud-veh-icon">🏎️</span>
           <div>
             <div id="hud-veh-name">Ferrari 458 Italia</div>
-            <div id="hud-veh-sub">真實 PBR 建模 · 按 F 下車／搶車</div>
+            <div id="hud-veh-sub">真實 .GLB 車模 · 按 F 下車／搶車</div>
           </div>
         </div>
         <div class="speed-cluster">
@@ -152,11 +158,11 @@
     </div>
   </div>
 
-  <!-- Modal: Real-World Vehicle Garage (G) -->
+  <!-- Modal: 15 Real .GLB Vehicle Garage (G) -->
   <div id="modal-garage" class="modal hidden">
     <div class="modal-card modal-wide">
       <div class="modal-head">
-        <h2>🏎️ 真實載具車庫（12 款台灣／全球實車）</h2>
+        <h2>🏎️ 寫實 3D 車庫（15 款真實世界 .GLB 實車建模）</h2>
         <button class="modal-close" data-close="modal-garage">✕</button>
       </div>
       <div class="garage-grid" id="garage-grid"></div>
@@ -167,14 +173,46 @@
     </div>
   </div>
 
+  <!-- Modal: GTA Tamsui Missions (N) -->
+  <div id="modal-missions" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>🎯 淡水街頭任務中心</h2>
+        <button class="modal-close" data-close="modal-missions">✕</button>
+      </div>
+      <div class="landmark-list">
+        <div class="lm-item">
+          <div class="lm-info">
+            <strong>🏁 淡水極速街頭賽（獎金 $3,500）</strong>
+            <span>依序狂飆穿越 淡水捷運站 ➔ 淡江大橋 ➔ 淡水漁人碼頭 檢查點！</span>
+          </div>
+          <button class="btn-accent" data-mission="street-race">開始</button>
+        </div>
+        <div class="lm-item">
+          <div class="lm-info">
+            <strong>🚕 淡水小黃特急接送（獎金 $2,800）</strong>
+            <span>限時載客衝上淡江大學山坡 ➔ 淡海新市鎮萬家福！</span>
+          </div>
+          <button class="btn-accent" data-mission="taxi-fare">開始</button>
+        </div>
+        <div class="lm-item">
+          <div class="lm-info">
+            <strong>🚨 淡水四星通緝大逃亡（獎金 $5,000）</strong>
+            <span>立刻觸發 ★4 警車包圍追捕，在淡水街頭存活 40 秒贏得巨額獎金！</span>
+          </div>
+          <button class="btn-accent" data-mission="wanted-escape">開始</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Tamsui Landmarks Fast Travel & GPS (M) -->
   <div id="modal-landmarks" class="modal hidden">
     <div class="modal-card">
       <div class="modal-head">
-        <h2>📍 淡水實景地標・快速傳送 ＆ GPS 導航</h2>
+        <h2>📍 淡水實景地標・傳送 ＆ GPS 導航</h2>
         <button class="modal-close" data-close="modal-landmarks">✕</button>
       </div>
-      <p class="modal-desc">涵蓋附圖完整範圍：淡水老街、淡江大學、漁人碼頭、淡江大橋、沙崙、淡海新市鎮、竿蓁林、八里挖子尾與淡水河航道。</p>
       <div class="landmark-list" id="landmark-list"></div>
     </div>
   </div>
@@ -189,10 +227,10 @@
       <div class="mp-form">
         <label>
           <span>玩家暱稱</span>
-          <input id="mp-nick" type="text" maxlength="16" value="淡水玩家" />
+          <input id="mp-nick" type="text" maxlength="16" value="淡水車手" />
         </label>
         <label>
-          <span>房間代碼（相同房號即可同場連線）</span>
+          <span>房間代碼</span>
           <input id="mp-room" type="text" maxlength="20" value="TAMSUI-GTA" />
         </label>
         <div class="mp-btn-row">
@@ -205,27 +243,15 @@
     </div>
   </div>
 
-  <!-- Modal: Settings & Google Maps API Key -->
-  <div id="modal-settings" class="modal hidden">
-    <div class="modal-card">
+  <!-- Modal: Google Maps Platform 3D Maps Real Satellite GPS View (V) -->
+  <div id="modal-google-sat" class="modal hidden">
+    <div class="modal-card modal-wide">
       <div class="modal-head">
-        <h2>⚙️ Google 3D Maps ＆ 遊戲設定</h2>
-        <button class="modal-close" data-close="modal-settings">✕</button>
+        <h2>🛰️ Google Maps Platform 3D Maps 真實空拍定位</h2>
+        <button class="modal-close" data-close="modal-google-sat">✕</button>
       </div>
-      <div class="mp-form">
-        <label>
-          <span>Google Maps Platform 3D Maps API Key</span>
-          <input id="cfg-api-key" type="text" placeholder="AIza..." />
-        </label>
-        <p class="modal-hint">
-          若部署在 GitHub Pages 出現 <code>RefererNotAllowedMapError</code>，請在 Google Cloud Console → 憑證 → API 金鑰 → 網站限制中加入：<br />
-          <code id="cfg-origin-hint">https://huoshihi.github.io/*</code> 與 <code>http://localhost:*</code>
-        </p>
-        <div class="mp-btn-row">
-          <button id="btn-save-key" class="btn-accent">儲存 API Key 並重新載入</button>
-          <button id="btn-reset-key" class="btn-ghost">恢復預設金鑰</button>
-        </div>
-      </div>
+      <p class="modal-desc">即時同步你在遊戲中的真實經緯度至 Google Photorealistic 3D Maps（可拖曳旋轉俯瞰淡水實景）。</p>
+      <div id="google-sat-box" class="google-sat-box"></div>
     </div>
   </div>
 
