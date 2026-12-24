@@ -670,7 +670,7 @@ export class TamsuiWorldMesh {
       const tm = (t0 + t1) * 0.5;
       const px = ax + dx * tm;
       const pz = az + dz * tm;
-      const py = Math.sin(tm * Math.PI) * 20 + 5.3;
+      const py = Math.pow(Math.sin(tm * Math.PI), 1.35) * 22;
       const segL = spanLen / segs + 1.5;
 
       const slab = new THREE.Mesh(new THREE.BoxGeometry(22, 1.4, segL), concreteMat);

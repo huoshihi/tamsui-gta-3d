@@ -251,8 +251,11 @@ export class TamsuiWorldData {
     const px = sx * t;
     const pz = sz * t;
     const perpDist = Math.hypot(dx - px, dz - pz);
-    if (perpDist < 38 && t >= 0 && t <= 1) {
-      return Math.sin(t * Math.PI) * 20 + 5.5;
+    if (perpDist < 48 && t > 0 && t < 1) {
+      // Smooth continuous cosine-bell arch from 0m at both banks up to 22m at river center (zero cliff step!)
+      const lateralBlend = perpDist < 26 ? 1 : Math.max(0, 1 - (perpDist - 26) / 22);
+      const arch = Math.pow(Math.sin(t * Math.PI), 1.35) * 22;
+      return arch * lateralBlend;
     }
     return -10;
   }
