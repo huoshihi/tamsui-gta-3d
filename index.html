@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>淡水實景 GTA 3D Online｜Google 3D Maps 開放世界</title>
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <!-- Layer 1: Real Google Maps Platform 3D Maps (Photorealistic 3D Tamsui!) -->
+  <div id="map-3d-root"></div>
+
+  <!-- Layer 2: Pixel-Synced Three.js WebGL2 PBR Layer (Vehicles, NPCs, Police, FX, Multiplayer) -->
+  <canvas id="three-canvas"></canvas>
+
+  <!-- Layer 3: Projected Multiplayer Nameplates -->
+  <div id="nameplate-layer"></div>
+
+  <!-- Auth / Referrer Diagnostics Banner (hidden unless Google Maps triggers auth error) -->
+  <div id="auth-banner" class="hidden">
+    <div class="auth-banner-inner">
+      <strong>⚠️ Google Maps 3D API 網域限制提示</strong>
+      <p id="auth-banner-msg"></p>
+      <div class="auth-banner-actions">
+        <button id="btn-auth-settings" class="btn-accent">更換 API Key / 查看白名單設定</button>
+        <button id="btn-auth-dismiss" class="btn-ghost">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Loading Splash -->
+  <div id="loading-screen">
+    <div class="loader-card">
+      <div class="loader-badge">GOOGLE MAPS 3D × TAMSUI OPEN WORLD</div>
+      <h1>淡水實景 GTA 3D Online</h1>
+      <p class="loader-sub">淡水老街 · 淡江大學 · 漁人碼頭 · 淡江大橋 · 沙崙 · 竿蓁林 · 八里挖子尾</p>
+      <div class="loader-bar"><div id="loader-fill"></div></div>
+      <div id="loader-status">正在載入 Google 3D 真實淡水地景與道路網路...</div>
+      <div class="loader-controls-preview">
+        <span><b>WASD</b> 駕駛／步行</span>
+        <span><b>Space</b> 手煞車甩尾／上升</span>
+        <span><b>Shift</b> 氮氣加速／衝刺</span>
+        <span><b>F</b> 上下車／搶奪 NPC 車輛</span>
+        <span><b>G</b> 12 款真實載具車庫</span>
+        <span><b>M</b> 淡水實景地標傳送</span>
+        <span><b>C</b> 切換視角</span>
+        <span><b>P</b> 多人連線房間</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- GTA HUD -->
+  <div id="hud" class="hidden">
+    <!-- Top Left: Street Name, Toolbar & Room Status -->
+    <div class="hud-top-left">
+      <div class="location-card">
+        <div class="loc-row">
+          <span class="loc-dot"></span>
+          <span id="hud-street">中正路 · 淡水老街</span>
+        </div>
+        <div class="loc-meta">
+          <span id="hud-district">新北市淡水區</span>
+          <span>·</span>
+          <span id="hud-alt">海拔 6m</span>
+          <span>·</span>
+          <span id="hud-fps">60 FPS</span>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <button id="btn-garage" title="開啟真實載具車庫 (G)">🏎️ 車庫 <kbd>G</kbd></button>
+        <button id="btn-landmarks" title="淡水實景地標傳送 (M)">📍 地標 <kbd>M</kbd></button>
+        <button id="btn-multiplayer" title="多人即時連線大廳 (P)">👥 連線 <span id="hud-online-count">1</span> <kbd>P</kbd></button>
+        <button id="btn-cam" title="切換相機視角 (C)">🎥 <span id="hud-cam-label">追尾</span> <kbd>C</kbd></button>
+        <button id="btn-map-mode" title="切換衛星 / 混合路標圖層">🛰️ 實景</button>
+        <button id="btn-reset" title="重置回最近道路 (R)">🔄 重置 <kbd>R</kbd></button>
+        <button id="btn-audio" title="音效開關">🔊</button>
+        <button id="btn-settings" title="API Key 與畫質設定">⚙️</button>
+      </div>
+
+      <div id="net-pill" class="net-pill">
+        <span class="net-dot offline" id="net-dot"></span>
+        <span id="net-status">連線多人房間中...</span>
+      </div>
+    </div>
+
+    <!-- Top Right: Classic GTA Wanted Stars, Cash, HP -->
+    <div class="hud-top-right">
+      <div id="wanted-bar" class="wanted-bar" title="通緝等級（撞車／搶車會觸發台灣警車追捕）">
+        <span class="star">★</span><span class="star">★</span><span class="star">★</span><span class="star">★</span><span class="star">★</span>
+      </div>
+      <div class="gta-cash" id="hud-cash">$ 12,500</div>
+      <div class="stat-bars">
+        <div class="stat-row">
+          <span class="stat-lbl">耐久</span>
+          <div class="bar-track"><div id="bar-hp" class="bar-fill hp"></div></div>
+        </div>
+        <div class="stat-row">
+          <span class="stat-lbl">氮氣</span>
+          <div class="bar-track"><div id="bar-nitro" class="bar-fill nitro"></div></div>
+        </div>
+      </div>
+      <button id="btn-clear-wanted" class="btn-mini hidden">⚡ 消除通緝 (賄賂 $500)</button>
+    </div>
+
+    <!-- Center Toast / Action Prompt -->
+    <div id="toast-banner" class="toast-banner hidden"></div>
+    <div id="action-prompt" class="action-prompt hidden"></div>
+
+    <!-- Bottom Left: GTA Real-Road Minimap & Room Chat -->
+    <div class="hud-bottom-left">
+      <div class="chat-panel">
+        <div id="chat-log" class="chat-log"></div>
+        <div class="chat-input-wrap">
+          <input id="chat-input" type="text" maxlength="100" placeholder="按 Enter 發送即時聊天給同房玩家..." />
+        </div>
+      </div>
+
+      <div class="minimap-frame" id="minimap-frame" title="點擊切換雷達縮放">
+        <canvas id="minimap-canvas" width="236" height="168"></canvas>
+        <div class="minimap-footer">
+          <span id="gps-label">淡水實景雷達 (點擊縮放)</span>
+          <span id="gps-dist"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Right: Realistic Speedometer & Vehicle Status -->
+    <div class="hud-bottom-right">
+      <div class="vehicle-card">
+        <div class="veh-header">
+          <span id="hud-veh-icon">🏎️</span>
+          <div>
+            <div id="hud-veh-name">Ferrari 458 Italia</div>
+            <div id="hud-veh-sub">真實 PBR 建模 · 按 F 下車／搶車</div>
+          </div>
+        </div>
+        <div class="speed-cluster">
+          <div class="speed-val" id="hud-speed">0</div>
+          <div class="speed-meta">
+            <span class="speed-unit">KM/H</span>
+            <span class="gear-badge" id="hud-gear">N</span>
+          </div>
+        </div>
+        <div class="veh-toggles">
+          <span id="pill-lights" class="pill on">💡 大燈 L</span>
+          <span id="pill-siren" class="pill">🚨 警笛 X</span>
+          <span id="pill-horn" class="pill">📯 喇叭 H</span>
+          <span id="pill-foot" class="pill">🚶 下車 F</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Real-World Vehicle Garage (G) -->
+  <div id="modal-garage" class="modal hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-head">
+        <h2>🏎️ 真實載具車庫（12 款台灣／全球實車）</h2>
+        <button class="modal-close" data-close="modal-garage">✕</button>
+      </div>
+      <div class="garage-grid" id="garage-grid"></div>
+      <div class="garage-footer">
+        <div class="swatch-row" id="swatch-row"></div>
+        <button id="btn-spawn-vehicle" class="btn-accent">立即領出駕駛</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Tamsui Landmarks Fast Travel & GPS (M) -->
+  <div id="modal-landmarks" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>📍 淡水實景地標・快速傳送 ＆ GPS 導航</h2>
+        <button class="modal-close" data-close="modal-landmarks">✕</button>
+      </div>
+      <p class="modal-desc">涵蓋附圖完整範圍：淡水老街、淡江大學、漁人碼頭、淡江大橋、沙崙、淡海新市鎮、竿蓁林、八里挖子尾與淡水河航道。</p>
+      <div class="landmark-list" id="landmark-list"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Real-Time Multiplayer Lobby (P) -->
+  <div id="modal-multiplayer" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>👥 多人即時連線大廳</h2>
+        <button class="modal-close" data-close="modal-multiplayer">✕</button>
+      </div>
+      <div class="mp-form">
+        <label>
+          <span>玩家暱稱</span>
+          <input id="mp-nick" type="text" maxlength="16" value="淡水玩家" />
+        </label>
+        <label>
+          <span>房間代碼（相同房號即可同場連線）</span>
+          <input id="mp-room" type="text" maxlength="20" value="TAMSUI-GTA" />
+        </label>
+        <div class="mp-btn-row">
+          <button id="btn-mp-join" class="btn-accent">加入／切換房間</button>
+          <button id="btn-mp-copy" class="btn-ghost">📋 複製邀請連結</button>
+        </div>
+      </div>
+      <div class="mp-roster-head">目前同房線上玩家 (<span id="mp-count">1</span>)</div>
+      <div id="mp-roster" class="mp-roster"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Settings & Google Maps API Key -->
+  <div id="modal-settings" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>⚙️ Google 3D Maps ＆ 遊戲設定</h2>
+        <button class="modal-close" data-close="modal-settings">✕</button>
+      </div>
+      <div class="mp-form">
+        <label>
+          <span>Google Maps Platform 3D Maps API Key</span>
+          <input id="cfg-api-key" type="text" placeholder="AIza..." />
+        </label>
+        <p class="modal-hint">
+          若部署在 GitHub Pages 出現 <code>RefererNotAllowedMapError</code>，請在 Google Cloud Console → 憑證 → API 金鑰 → 網站限制中加入：<br />
+          <code id="cfg-origin-hint">https://huoshihi.github.io/*</code> 與 <code>http://localhost:*</code>
+        </p>
+        <div class="mp-btn-row">
+          <button id="btn-save-key" class="btn-accent">儲存 API Key 並重新載入</button>
+          <button id="btn-reset-key" class="btn-ghost">恢復預設金鑰</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

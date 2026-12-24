@@ -1,0 +1,20 @@
+{
+  "name": "tamsui-gta-3d",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "淡水真實街景 GTA 3D 多人連線開放世界 — Google Maps Platform 3D Maps + Three.js PBR",
+  "scripts": {
+    "dev": "vite --port 5175",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --port 4175"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0"
+  }
+}
